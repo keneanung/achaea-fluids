@@ -1,0 +1,7 @@
+{
+  "package": "achaea-fluids",
+  "version": "0.1.0",
+  "author": "keneanung",
+  "title": "Independent brewing and compounding for Achaea",
+  "outputFile": true
+}
