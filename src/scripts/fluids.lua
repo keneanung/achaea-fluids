@@ -28,7 +28,7 @@ function F.init(filename)
   else state=nil; save({version=1,next_id=1,identity=tostring(now())..'-'..tostring({}):gsub('[^%w]',''),operations={},requests={},profile_id='fluids-profile-'..tostring(now())..'-'..tostring({}):gsub('[^%w]','')}) end
   return true
 end
-function F.capabilities() return {provider_id='achaea-fluids',version=1,skills={'remedies','toxicology'},methods={'brew','compound'},actuals='explicit_user_confirmation',automatic_recognition=false} end
+function F.capabilities() return {provider_id='achaea-fluids',version=1,skills={'remedies','toxicology'},methods={'brew','compound'},actuals='user_confirmed_recipe',automatic_recognition=false} end
 function F.getRecipe(id) return copy(recipeDefinitions[id]) end
 function F.listRecipes() local r={} for id in pairs(recipeDefinitions) do r[#r+1]=id end table.sort(r);return r end
 function F.plan(request)
@@ -36,7 +36,11 @@ function F.plan(request)
   assert(type(r.request_id)=='string' and r.request_id~='','request_id required')
   assert(r.method=='brew' or r.method=='compound','method must be brew or compound')
   local recipe=F.getRecipe(r.recipe_ref);assert(recipe,'unknown fluid recipe')
-  if r.method=='brew' then recipe.expected_inputs=nil;recipe.historical_output_quantity=nil;recipe.provenance='Plant ingredient definition missing; manual preparation and explicit actual quantities required.' end
+  if r.method=='brew' then
+    assert(recipe.brew and recipe.brew.expected_inputs,'plant recipe definition missing for '..recipe.id)
+    for k,v in pairs(recipe.brew) do recipe[k]=copy(v) end
+  end
+  recipe.method=r.method
   assert(integer(r.batch_size),'explicit positive integer batch_size required')
   if r.requested_quantity~=nil then assert(finite(r.requested_quantity) and r.requested_quantity>0,'positive requested_quantity required'); local computed=math.ceil(r.requested_quantity/(r.batch_size*(r.wear_tear==true and 2 or 1)));assert(r.batches==nil or r.batches==computed,'requested quantity and batches disagree');r.batches=computed end
   assert(integer(r.batches),'positive integer batches or requested_quantity required')
@@ -44,8 +48,8 @@ function F.plan(request)
   assert(r.preparation_confirmed==nil or type(r.preparation_confirmed)=='boolean','preparation_confirmed must be boolean')
   r.wear_tear=r.wear_tear==true;r.preparation_confirmed=r.preparation_confirmed==true
   local runs={};local commands={};if r.wear_tear then commands[#commands+1]='wear tear of loki' end
-  local remaining=r.batches;while remaining>0 do local n=math.min(50,remaining);local rr=copy(r);rr.batches=n;rr.requested_quantity=nil;rr.request_id=r.request_id..'/run-'..(#runs+1);runs[#runs+1]={batches=n,expected_quantity=n*r.batch_size*(r.wear_tear and 2 or 1),request=rr};commands[#commands+1]=r.method=='compound' and ('compound '..n..' '..recipe.id..' in alembic') or ('brew '..n..' in pot');remaining=remaining-n end
-  return {request=r,recipe=recipe,expected={output_ref=recipe.id,quantity=r.batches*r.batch_size*(r.wear_tear and 2 or 1),unit='sip',basis='configured_forecast'},commands=commands,runs=runs,manual_preparation_required=true,preparation_note='Confirm correct ingredients/container preparation manually; no preparation commands or completion triggers are inferred.'}
+  local remaining=r.batches;while remaining>0 do local n=math.min(50,remaining);local rr=copy(r);rr.batches=n;rr.requested_quantity=nil;rr.request_id=r.request_id..'/run-'..(#runs+1);runs[#runs+1]={batches=n,expected_quantity=n*r.batch_size*(r.wear_tear and 2 or 1),request=rr};commands[#commands+1]=r.method=='compound' and ('compound '..n..' '..recipe.id..' in alembic') or ('brew '..n..' '..recipe.id..' in pot');remaining=remaining-n end
+  return {request=r,recipe=recipe,expected={output_ref=recipe.id,quantity=r.batches*r.batch_size*(r.wear_tear and 2 or 1),unit='sip',basis='configured_forecast'},commands=commands,runs=runs,manual_preparation_required=false,preparation_note='Ingredients are consumed from rift or inventory by the production command; no completion text parser is bound.'}
 end
 function F.begin(request)
   ready();local plan=F.plan(request);assert(plan.request.batches<=50,'one operation supports at most 50 batches; use plan.runs requests and empty the production container between runs');local prior=state.requests[plan.request.request_id]
@@ -56,7 +60,7 @@ function F.begin(request)
   s.operations[id]=op;s.requests[plan.request.request_id]=id;save(s);emit('requested',op);return copy(op)
 end
 function F.dispatch(id,options)
-  local op=F.get(id);assert(op.status=='requested','dispatch already attempted; do not blindly resend uncertain commands');assert(op.request.preparation_confirmed or (type(options)=='table' and options.preparation_confirmed==true),'manual preparation confirmation required before dispatch');assert(type(send)=='function','Mudlet send unavailable')
+  local op=F.get(id);assert(op.status=='requested','dispatch already attempted; do not blindly resend uncertain commands');assert(type(send)=='function','Mudlet send unavailable')
   for other_id,other in pairs(state.operations) do
     assert(other_id==id or not other.started_at or other.stopped_at,'another fluid operation is active: '..other_id..'; stop it before dispatch')
   end
@@ -70,23 +74,62 @@ local function quantities(rows)
   for i,row in ipairs(rows) do assert(type(row)=='table' and type(row.resource_ref)=='string' and row.resource_ref~='' and type(row.unit)=='string' and row.unit~='' and finite(row.quantity) and row.quantity>0,'quantity rows require resource_ref, positive finite quantity and explicit unit');result[i]=copy(row) end
   return result
 end
+local function money(rows)
+  assert(type(rows)=='table','fee rows must be a dense array');local count=0
+  for key in pairs(rows) do assert(type(key)=='number' and key>=1 and key%1==0,'fee rows must be a dense array');count=count+1 end
+  local result={}
+  for i=1,count do
+    local row=rows[i];assert(type(row)=='table','fee rows must be a dense array')
+    for key in pairs(row) do assert(key=='currency_ref' or key=='unit' or key=='amount','unsupported fee field') end
+    assert(type(row.currency_ref)=='string' and row.currency_ref~='' and type(row.unit)=='string' and row.unit~='' and finite(row.amount) and row.amount>0,'fee requires currency reference, unit and positive finite amount')
+    result[i]=copy(row)
+  end
+  return result
+end
 function F.actual(id,facts)
   assert(type(facts)=='table' and type(facts.evidence)=='string' and facts.evidence~='','actual evidence required')
   assert(facts.outcome=='completed' or facts.outcome=='partial' or facts.outcome=='failed','explicit completed/partial/failed outcome required')
   assert(facts.quantities_confirmed==true,'explicit complete actual quantities confirmation required')
-  local inputs=quantities(facts.inputs);local outputs=quantities(facts.outputs)
+  local inputs=quantities(facts.inputs);local outputs=quantities(facts.outputs);local fees=money(facts.fees or {})
   if facts.opening_quantity~=nil or facts.closing_quantity~=nil then
     assert(#outputs==0,'container difference and direct outputs cannot both be supplied')
     assert(finite(facts.opening_quantity) and facts.opening_quantity>=0 and finite(facts.closing_quantity) and facts.closing_quantity>=facts.opening_quantity,'invalid container quantities; transfers/consumption must be accounted separately')
     local delta=facts.closing_quantity-facts.opening_quantity
     if delta>0 then outputs=quantities({{resource_ref=facts.output_ref,quantity=delta,unit=facts.unit}}) end
   end
-  return mutate(id,function(op) editable(op);assert(op.started_at,'dispatch before recording production');op.actual={inputs=inputs,outputs=outputs,outcome=facts.outcome,evidence=facts.evidence,quantities_confirmed=true,opening_quantity=facts.opening_quantity,closing_quantity=facts.closing_quantity};op.confirmation=nil end,'actual')
+  return mutate(id,function(op) editable(op);assert(op.started_at,'dispatch before recording production');op.actual={inputs=inputs,outputs=outputs,outcome=facts.outcome,evidence=facts.evidence,quantities_confirmed=true,quantity_basis='user_confirmed',fees=fees,opening_quantity=facts.opening_quantity,closing_quantity=facts.closing_quantity};op.confirmation=nil end,'actual')
 end
 function F.stop(id) return mutate(id,function(op) editable(op);assert(op.started_at,'operation was not dispatched');if not op.stopped_at then op.stopped_at=now();op.elapsed_seconds=math.max(0,op.stopped_at-op.started_at) end;op.status='stopped' end,'stopped') end
-function F.confirm(id,note)
+-- Structured completion is a provider API, not a guessed game-output parser.
+function F.complete(id,completion)
+  completion=completion or {};assert(type(completion)=='table','completion required')
+  return mutate(id,function(op)
+    editable(op);assert(op.started_at,'operation was not dispatched')
+    local n=completion.completed_batches or op.request.batches
+    assert(integer(n) and n<=op.request.batches,'completed batches must be positive and at most requested batches; reconcile failures with actual facts')
+    assert(n==op.request.batches or completion.remaining_batches_unattempted==true,'partial batches require confirmation remaining batches were unattempted; otherwise reconcile actual consumption')
+    assert(completion.outcome==nil or completion.outcome=='completed' or completion.outcome=='partial','ambiguous consumption requires explicit exception reconciliation')
+    assert(type(op.recipe.expected_inputs)=='table','frozen recipe definition missing; do not infer quantities')
+    local inputs={};for resource,quantity in pairs(op.recipe.expected_inputs) do inputs[#inputs+1]={resource_ref=resource,quantity=quantity*n,unit='unit'} end
+    table.sort(inputs,function(x,y)return x.resource_ref<y.resource_ref end)
+    local fees={};for _,fee in ipairs(op.recipe.fees or {}) do local f=copy(fee);f.amount=f.amount*n;fees[#fees+1]=f end
+    local finished=completion.completed_at or op.stopped_at or now()
+    assert(finite(finished) and finished>=op.started_at and finished<=now(),'invalid completion timestamp')
+    op.stopped_at=op.stopped_at or finished;op.elapsed_seconds=math.max(0,op.stopped_at-op.started_at)
+    op.actual={inputs=inputs,outputs={{resource_ref=op.recipe.id,quantity=n*op.request.batch_size*(op.request.wear_tear and 2 or 1),unit='sip'}},fees=fees,outcome=n==op.request.batches and 'completed' or 'partial',completed_batches=n,quantities_confirmed=true,quantity_basis='user_confirmed_recipe',evidence=completion.evidence or 'User confirmed successful fixed-recipe batches',recipe_provenance=copy(op.recipe.provenance),completion_origin='user_confirmed_recipe'}
+    op.status='stopped';op.confirmation=nil
+  end,'completed')
+end
+function F.confirm(id,note,options)
   local op=F.get(id);if op.status=='confirmed' then if handler then local receipt=handler(copy(op));return mutate(id,function(o)o.receipt=copy(receipt) end) end;return op end
-  assert(op.status=='stopped' or op.status=='confirming','stop production before confirmation');assert(op.actual.quantities_confirmed,'actual quantities must be explicitly supplied');assert(type(note)=='string' and note~='','confirmation note required')
+  note=note or 'Confirmed successful fixed-recipe production'
+  assert(type(note)=='string' and note~='','confirmation note required')
+  if op.status~='confirming' then
+    if not op.actual.quantities_confirmed then
+      local completion=copy(options or {});completion.evidence=completion.evidence or note;op=F.complete(id,completion)
+    elseif not op.stopped_at then op=F.stop(id) end
+  end
+  assert(op.status=='stopped' or op.status=='confirming','operation not ready for confirmation')
   if guard then guard('confirm',copy(op)) end
   if op.status~='confirming' then op=mutate(id,function(o) o.status='confirming';o.confirmation={note=note,at=now()} end) end
   local receipt=handler and handler(copy(op)) or nil
