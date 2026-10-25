@@ -16,7 +16,7 @@ fluids dispatch <operation-id>
 fluids confirm <operation-id>
 ```
 
-Confirm once after successful full production. The provider expands its frozen recipe by confirmed batch count, calculates configured fluid yield, stops the clock, and invokes optional accounting automatically. No routine material/output entry or separate ledger post is required. Facts explicitly carry `user_confirmed_recipe` basis, not observed game output. `show`, `list`, and `plan <JSON>` are read-only. Stop can freeze elapsed time before a later confirmation; a structured completion timestamp also excludes later review delay.
+Confirm once after successful full production. The provider expands its frozen recipe by confirmed batch count, calculates configured fluid yield, records completion timestamps, and invokes optional accounting automatically. No routine material/output entry or separate ledger post is required. Facts explicitly carry `user_confirmed_recipe` basis, not observed game output. `show`, `list`, and `plan <JSON>` are read-only. Start/stop and elapsed timestamps are observation/lifecycle metadata only. Fluids carry no time cost; optional accounting charges ingredients and applicable fees, with no fluid hourly rate.
 
 Exceptions use `actual` with complete corrected input/output rows and evidence. A partial successful batch count can instead use `confirm(id,note,{completed_batches=N,remaining_batches_unattempted=true})`; this asserts no extra consumption from remaining batches. Failed or uncertain attempts require reconciliation rather than assuming free losses. Unknown game output remains an unbound capture task; there is no invented parser. Hook failure is visible and retryable with frozen facts. Without a hook, confirmation remains standalone.
 
