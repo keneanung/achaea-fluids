@@ -9,6 +9,11 @@ local function finite(n) return type(n)=='number' and n==n and n~=math.huge and 
 local function integer(n) return finite(n) and n>0 and n%1==0 end
 local function same(a,b) if type(a)~=type(b) then return false end if type(a)~='table' then return a==b end for k,v in pairs(a) do if not same(v,b[k]) then return false end end for k in pairs(b) do if a[k]==nil then return false end end return true end
 local function now() return os.time() end
+local function yield_multiplier(recipe,request) return recipe.skill=='toxicology' and request.wear_tear==true and 2 or 1 end
+local function pending_yield_safe(op)
+  assert(not (op.recipe.skill~='toxicology' and op.request.wear_tear) or op.actual.quantity_basis=='user_confirmed',
+    'pre-correction Remedies Tear operation: reconcile observed actual quantities before confirmation; do not resend or reuse its forecast')
+end
 local function save(candidate)
   local f,err=io.open(path..'.tmp','w'); assert(f,err)
   local ok,msg=f:write(F.Json.encode(candidate)); if not ok then f:close(); os.remove(path..'.tmp'); error(msg) end
@@ -42,14 +47,16 @@ function F.plan(request)
   end
   recipe.method=r.method
   assert(integer(r.batch_size),'explicit positive integer batch_size required')
-  if r.requested_quantity~=nil then assert(finite(r.requested_quantity) and r.requested_quantity>0,'positive requested_quantity required'); local computed=math.ceil(r.requested_quantity/(r.batch_size*(r.wear_tear==true and 2 or 1)));assert(r.batches==nil or r.batches==computed,'requested quantity and batches disagree');r.batches=computed end
-  assert(integer(r.batches),'positive integer batches or requested_quantity required')
   assert(r.wear_tear==nil or type(r.wear_tear)=='boolean','wear_tear must be boolean')
+  local modifier_note
+  if r.wear_tear and recipe.skill~='toxicology' then modifier_note='Tear applies only to Toxicology; ignored for Remedies';r.wear_tear=false end
+  if r.requested_quantity~=nil then assert(finite(r.requested_quantity) and r.requested_quantity>0,'positive requested_quantity required'); local computed=math.ceil(r.requested_quantity/(r.batch_size*yield_multiplier(recipe,r)));assert(r.batches==nil or r.batches==computed,'requested quantity and batches disagree');r.batches=computed end
+  assert(integer(r.batches),'positive integer batches or requested_quantity required')
   assert(r.preparation_confirmed==nil or type(r.preparation_confirmed)=='boolean','preparation_confirmed must be boolean')
   r.wear_tear=r.wear_tear==true;r.preparation_confirmed=r.preparation_confirmed==true
   local runs={};local commands={};if r.wear_tear then commands[#commands+1]='wear tear of loki' end
-  local remaining=r.batches;while remaining>0 do local n=math.min(50,remaining);local rr=copy(r);rr.batches=n;rr.requested_quantity=nil;rr.request_id=r.request_id..'/run-'..(#runs+1);runs[#runs+1]={batches=n,expected_quantity=n*r.batch_size*(r.wear_tear and 2 or 1),request=rr};commands[#commands+1]=r.method=='compound' and ('compound '..n..' '..recipe.id..' in alembic') or ('brew '..n..' '..recipe.id..' in pot');remaining=remaining-n end
-  return {request=r,recipe=recipe,expected={output_ref=recipe.id,quantity=r.batches*r.batch_size*(r.wear_tear and 2 or 1),unit='sip',basis='configured_forecast'},commands=commands,runs=runs,manual_preparation_required=false,preparation_note='Ingredients are consumed from rift or inventory by the production command; no completion text parser is bound.'}
+  local remaining=r.batches;while remaining>0 do local n=math.min(50,remaining);local rr=copy(r);rr.batches=n;rr.requested_quantity=nil;rr.request_id=r.request_id..'/run-'..(#runs+1);runs[#runs+1]={batches=n,expected_quantity=n*r.batch_size*yield_multiplier(recipe,r),request=rr};commands[#commands+1]=r.method=='compound' and ('compound '..n..' '..recipe.id..' in alembic') or ('brew '..n..' '..recipe.id..' in pot');remaining=remaining-n end
+  return {request=r,recipe=recipe,expected={output_ref=recipe.id,quantity=r.batches*r.batch_size*yield_multiplier(recipe,r),unit='sip',basis='configured_forecast'},commands=commands,runs=runs,manual_preparation_required=false,modifier_note=modifier_note,preparation_note='Ingredients are consumed from rift or inventory by the production command; no completion text parser is bound.'}
 end
 function F.begin(request)
   ready();local plan=F.plan(request);assert(plan.request.batches<=50,'one operation supports at most 50 batches; use plan.runs requests and empty the production container between runs');local prior=state.requests[plan.request.request_id]
@@ -60,7 +67,7 @@ function F.begin(request)
   s.operations[id]=op;s.requests[plan.request.request_id]=id;save(s);emit('requested',op);return copy(op)
 end
 function F.dispatch(id,options)
-  local op=F.get(id);assert(op.status=='requested','dispatch already attempted; do not blindly resend uncertain commands');assert(type(send)=='function','Mudlet send unavailable')
+  local op=F.get(id);assert(op.status=='requested','dispatch already attempted; do not blindly resend uncertain commands');assert(type(send)=='function','Mudlet send unavailable');pending_yield_safe(op)
   for other_id,other in pairs(state.operations) do
     assert(other_id==id or not other.started_at or other.stopped_at,'another fluid operation is active: '..other_id..'; stop it before dispatch')
   end
@@ -104,7 +111,7 @@ function F.stop(id) return mutate(id,function(op) editable(op);assert(op.started
 function F.complete(id,completion)
   completion=completion or {};assert(type(completion)=='table','completion required')
   return mutate(id,function(op)
-    editable(op);assert(op.started_at,'operation was not dispatched')
+    editable(op);assert(op.started_at,'operation was not dispatched');pending_yield_safe(op)
     local n=completion.completed_batches or op.request.batches
     assert(integer(n) and n<=op.request.batches,'completed batches must be positive and at most requested batches; reconcile failures with actual facts')
     assert(n==op.request.batches or completion.remaining_batches_unattempted==true,'partial batches require confirmation remaining batches were unattempted; otherwise reconcile actual consumption')
@@ -116,7 +123,7 @@ function F.complete(id,completion)
     local finished=completion.completed_at or op.stopped_at or now()
     assert(finite(finished) and finished>=op.started_at and finished<=now(),'invalid completion timestamp')
     op.stopped_at=op.stopped_at or finished;op.elapsed_seconds=math.max(0,op.stopped_at-op.started_at)
-    op.actual={inputs=inputs,outputs={{resource_ref=op.recipe.id,quantity=n*op.request.batch_size*(op.request.wear_tear and 2 or 1),unit='sip'}},fees=fees,outcome=n==op.request.batches and 'completed' or 'partial',completed_batches=n,quantities_confirmed=true,quantity_basis='user_confirmed_recipe',evidence=completion.evidence or 'User confirmed successful fixed-recipe batches',recipe_provenance=copy(op.recipe.provenance),completion_origin='user_confirmed_recipe'}
+    op.actual={inputs=inputs,outputs={{resource_ref=op.recipe.id,quantity=n*op.request.batch_size*yield_multiplier(op.recipe,op.request),unit='sip'}},fees=fees,outcome=n==op.request.batches and 'completed' or 'partial',completed_batches=n,quantities_confirmed=true,quantity_basis='user_confirmed_recipe',evidence=completion.evidence or 'User confirmed successful fixed-recipe batches',recipe_provenance=copy(op.recipe.provenance),completion_origin='user_confirmed_recipe'}
     op.status='stopped';op.confirmation=nil
   end,'completed')
 end
@@ -125,6 +132,7 @@ function F.confirm(id,note,options)
   note=note or 'Confirmed successful fixed-recipe production'
   assert(type(note)=='string' and note~='','confirmation note required')
   if op.status~='confirming' then
+    pending_yield_safe(op)
     if not op.actual.quantities_confirmed then
       local completion=copy(options or {});completion.evidence=completion.evidence or note;op=F.complete(id,completion)
     elseif not op.stopped_at then op=F.stop(id) end

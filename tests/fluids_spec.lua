@@ -10,12 +10,42 @@ describe('standalone Fluids',function()
  after_each(function() os.remove(path);os.remove(path..'.tmp') end)
  it('loads without sending or external dependencies',function()assert.are.equal(0,#sends);assert.are.equal(18,#F.listRecipes());assert.is_false(F.capabilities().automatic_recognition)end)
  it('returns defensive sorted recipe copies',function()local a=F.getRecipe('health');a.expected_inputs.ferrum=99;assert.are.equal(1,F.getRecipe('health').expected_inputs.ferrum);local ids=F.listRecipes();assert.are.equal('caloric',ids[1])end)
- it('splits requests using owned yield settings',function()local p=F.plan(req{batches=101,wear_tear=true});assert.are.equal(10100,p.expected.quantity);assert.are.equal(3,#p.runs);assert.are.equal(50,p.runs[1].batches);assert.are.equal('wear tear of loki',p.commands[1]);assert.are.equal('compound 1 health in alembic',p.commands[4]);assert.is_false(p.manual_preparation_required)end)
+ it('splits requests using owned yield settings',function()local p=F.plan(req{recipe_ref='curare',batches=101,wear_tear=true});assert.are.equal(10100,p.expected.quantity);assert.are.equal(3,#p.runs);assert.are.equal(50,p.runs[1].batches);assert.are.equal('wear tear of loki',p.commands[1]);assert.are.equal('compound 1 curare in alembic',p.commands[4]);assert.is_false(p.manual_preparation_required)end)
+
+ it('ignores Tear for Remedies health and venom for both methods and requested quantities',function()
+  for _,recipe in ipairs({'health','venom'}) do for _,method in ipairs({'brew','compound'}) do
+   local r=req{recipe_ref=recipe,method=method,wear_tear=true,requested_quantity=5050};r.batches=nil
+   local p=F.plan(r);assert.equal(101,p.request.batches);assert.equal(5050,p.expected.quantity);assert.equal(3,#p.runs)
+   assert.is_false(p.request.wear_tear);assert.matches('only to Toxicology',p.modifier_note);assert.equal(3,#p.commands)
+   assert.is_false(p.runs[1].request.wear_tear)
+   local id=started{request_id=recipe..method,recipe_ref=recipe,method=method,wear_tear=true,batches=2};assert.equal(100,F.confirm(id).actual.outputs[1].quantity)
+  end end
+ end)
+ it('applies Tear to Toxicology brew and compound plans and partial completion',function()
+  for _,method in ipairs({'brew','compound'}) do
+   local r=req{recipe_ref='curare',method=method,wear_tear=true,requested_quantity=5050};r.batches=nil
+   local p=F.plan(r);assert.equal(51,p.request.batches);assert.equal(5100,p.expected.quantity);assert.equal(2,#p.runs)
+   assert.equal(5000,p.runs[1].expected_quantity);assert.equal('wear tear of loki',p.commands[1])
+   local id=started{request_id=method,recipe_ref='curare',method=method,wear_tear=true,batches=3}
+   assert.equal(200,F.confirm(id,nil,{completed_batches=2,remaining_batches_unattempted=true}).actual.outputs[1].quantity)
+  end
+ end)
+ it('blocks old pending Remedies Tear forecasts but preserves frozen receipt recovery',function()
+  local id=started();local h=assert(io.open(path));local saved=F.Json.decode(h:read('*a'));h:close()
+  local op=saved.operations[id];op.request.wear_tear=true;op.plan.expected.quantity=100
+  local function reload()local out=assert(io.open(path,'w'));out:write(F.Json.encode(saved));out:close();F.init(path)end
+  reload();assert.has_error(function()F.complete(id)end);assert.has_error(function()F.confirm(id)end)
+  F.actual(id,facts());assert.equal(50,F.confirm(id).actual.outputs[1].quantity)
+  op.actual=facts();op.actual.quantity_basis='user_confirmed_recipe';op.actual.outputs[1].quantity=100;op.status='confirming';op.stopped_at=op.started_at;op.confirmation={note='frozen',at=op.started_at};reload()
+  local posted;F.setConfirmHandler(function(o)posted=o.actual.outputs[1].quantity;return{}end);F.confirm(id);assert.equal(100,posted)
+  op.status='requested';op.started_at=nil;op.stopped_at=nil;op.actual={inputs={},outputs={}};reload();local n=#sends
+  assert.has_error(function()F.dispatch(id)end);assert.equal(n,#sends)
+ end)
  it('accepts desired sip quantity and exposes independent run requests',function()local r=req{requested_quantity=5050};r.batches=nil;local p=F.plan(r);assert.are.equal(101,p.request.batches);assert.are.equal(50,p.runs[1].request.batches);assert.is_nil(p.runs[1].request.requested_quantity);assert.are.equal('one/run-1',p.runs[1].request.request_id)end)
  it('gates missing plant recipe metadata without guessing mineral consumption',function()local recipe=F.getRecipe('health');if not recipe.brew then assert.has_error(function()F.plan(req{method='brew'})end) else assert.are.same({'brew 1 health in pot'},F.plan(req{method='brew'}).commands) end end)
  it('derives normal compound materials and yield with one confirmation',function()
   local id=started{batches=3,wear_tear=true};local op=F.command('confirm '..id)
-  assert.equal('confirmed',op.status);assert.equal('user_confirmed_recipe',op.actual.quantity_basis);assert.equal(300,op.actual.outputs[1].quantity)
+  assert.equal('confirmed',op.status);assert.equal('user_confirmed_recipe',op.actual.quantity_basis);assert.equal(150,op.actual.outputs[1].quantity)
   assert.equal(4,#op.actual.inputs);for _,row in ipairs(op.actual.inputs) do assert.equal(3,row.quantity);assert.equal('unit',row.unit) end
   assert.is_number(op.stopped_at);assert.equal(0,op.elapsed_seconds)
  end)

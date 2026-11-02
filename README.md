@@ -2,9 +2,9 @@
 
 An independent Muddler package for fixed-recipe brewing and compounding. It needs neither ledger nor shop. Crafting with player-created designs belongs elsewhere.
 
-The provider owns 18 fixed mineral recipes and their method-specific plant counterparts. Mineral definitions retain historical ledger migration provenance; plant definitions cite the Achaea Remedies/Toxicology wiki, retrieved 2026-10-25. Recipes are copied into each operation. Historical output figures do not set runtime yield: select an explicit sip batch size, doubled when `wear_tear` is enabled. Plant restoration also consumes 40 gold per completed batch. Provider resource references require explicit accounting mappings.
+The provider owns 18 fixed mineral recipes and their method-specific plant counterparts. Mineral definitions retain historical ledger migration provenance; plant definitions cite the Achaea Remedies/Toxicology wiki, retrieved 2026-10-25. Recipes are copied into each operation. Historical output figures do not set runtime yield: select an explicit sip batch size, doubled only for Toxicology when `wear_tear` is enabled. Remedies ignores the modifier (including the Remedies product named `venom`) and sends no wear command; plans expose `modifier_note` explaining this. Plant restoration also consumes 40 gold per completed batch. Provider resource references require explicit accounting mappings.
 
-Known execution commands are `compound N FLUID in alembic`, `brew N FLUID in pot`, and optional `wear tear of loki`, capped at 50 batches per operation. Ingredients are taken from rift/inventory by production commands; no separate manual preparation acknowledgement is required. The published Toxicology page describes older preparation actions differing from the existing shop executor; this conflict remains recorded for game verification rather than silently changing execution. Plan larger requests using `plan.runs`, interleaving container delivery. Sending commands never establishes success.
+Known execution commands are `compound N FLUID in alembic`, `brew N FLUID in pot`, and optional Toxicology-only `wear tear of loki`, capped at 50 batches per operation. Ingredients are taken from rift/inventory by production commands; no separate manual preparation acknowledgement is required. The published Toxicology page describes older preparation actions differing from the existing shop executor; this conflict remains recorded for game verification rather than silently changing execution. Plan larger requests using `plan.runs`, interleaving container delivery. Sending commands never establishes success.
 
 ## Use
 
@@ -35,3 +35,5 @@ No live install or gameplay is performed by building/testing this project. Missi
 Build: cached `demonnic/muddler:1.1.0` with `/project` mounted. Test: `busted` from repository root.
 
 `complete(id,{completed_batches=N,completed_at=timestamp,evidence=note})` supplies structured completion without posting; it validates the timestamp and freezes the physical stop. It currently records confirmation-based recipe quantities, never automatic game observation. Future verified observation bindings must retain that distinction.
+
+Pre-correction pending Remedies operations that requested Tear are blocked from dispatch and recipe-derived confirmation. Reconcile their observed actual quantities explicitly or replace an undispatched request; already frozen confirming/confirmed facts remain unchanged for receipt recovery.
